@@ -1,0 +1,244 @@
+RAG (Retrieval-Augmented Generation) — Complete Structured Notes
+
+1. Core Architecture
+
+What is RAG?
+RAG = Retriever + Generator
+- Retriever: Searches a knowledge base for relevant documents, selects top-k results, and includes them in the prompt to help the LLM generate better responses
+- Generator: The LLM itself — takes the augmented prompt and generates a completion (one word/token at a time)
+
+High-Level Flow:
+User Prompt → Retriever → Augment Prompt with Retrieved Docs → LLM → Response
+
+Code-Level Pipeline:
+query = user_input
+relevant_docs = retrieve(query, top_k=5)
+relevant_data = get_relevant_data(relevant_docs)
+formatted_context = format_relevant_data(relevant_data)
+final_prompt = generate_final_prompt(query, formatted_context)
+response = llm_call(final_prompt)
+
+Generator Details:
+- Generator is a wrapper around an LLM
+- LLM generates completions by adding one token at a time (autoregressive)
+- Providers like Together.ai offer inference APIs
+- Many companies use existing relational databases or vector databases
+
+2. Retriever Architecture
+
+Search Techniques Overview:
+- Keyword Search: Matches exact words from prompt. Fast, interpretable. Misses synonyms.
+- Semantic Search: Matches meaning via embeddings. Understands synonyms. Computationally heavier.
+- Hybrid Search: Both keyword + semantic + metadata. Best of both worlds. More complex.
+
+Metadata Filtering:
+- Applied BEFORE or AFTER search to narrow results
+- Filter by: date, access level, department, creation date, content type
+- Example: System detects if user is free/paid tier → filters accessible content accordingly
+
+3. Keyword Search (Deep Dive)
+
+TF-IDF (Term Frequency — Inverse Document Frequency)
+
+Step 1: Build a Term-Document Matrix (Sparse Vectors)
+- Rows = words (vocabulary), Columns = documents
+- Each cell = word count in that document
+- Most cells are zero → hence "sparse vectors"
+- Generated for ALL documents at indexing time
+
+Step 2: Score Documents Against Query
+- Each word in the user's prompt = a "keyword"
+- For each keyword, check which documents contain it (count > 0)
+- Sum up matches per document → raw score
+
+Problem 1: Length Bias
+- Longer documents naturally contain more keywords → always score highest
+- Solution — Term Frequency (TF): Normalize by dividing keyword occurrences by total words in document
+
+Problem 2: Common Words
+- Words like "the", "a", "is" appear everywhere — inflate scores
+- Solution — Inverse Document Frequency (IDF): log(total_documents / documents_containing_word)
+- Rare words get high IDF, common words get low IDF
+
+Final Score: TF × IDF
+
+BM25 (Best Match 25)
+An improvement over TF-IDF with three key additions:
+1. Frequency Saturation: TF score follows a curve — jumps quickly, then flattens (controlled by k1, typically 2.5)
+2. TF Saturation: Diminishing returns on term frequency
+3. Document Length Normalization: Accounts for document length differences
+
+4. Semantic Search (Deep Dive)
+
+Why Semantic?
+Keyword search fails on synonyms: "happy" vs "glad" — same meaning, different words, zero keyword match.
+
+Embedding Models:
+- Map text → dense vectors (arrays of floats)
+- Cosine Similarity: Measures directional similarity between vectors, range [-1, 1]
+  - 1 = identical direction (same meaning)
+  - 0 = orthogonal (unrelated)
+  - -1 = opposite
+
+How Embeddings Are Trained: Contrastive Learning
+1. Positive pairs (similar meanings): Trained to have vectors close together
+2. Negative pairs (different meanings): Trained to have vectors far apart
+3. Initially mapped randomly, then iteratively adjusted during training
+
+5. Hybrid Search
+
+Concept: Run BOTH keyword search and semantic search separately, then combine results.
+
+Reciprocal Rank Fusion (RRF):
+RRF_score(doc) = 1 / (k + rank_in_keyword) + 1 / (k + rank_in_semantic)
+- Hyperparameter k (typically 60) controls smoothing
+
+Beta Weighting:
+- Controls balance between semantic and keyword results
+- Recommended: β = 0.7 (70% semantic, 30% keyword)
+
+6. Evaluating Retrieval Quality
+
+- Precision: % of retrieved docs that are relevant
+- Recall: % of relevant docs that were retrieved
+- Mean Average Precision (MAP): Average precision across multiple queries
+- Reciprocal Rank (MRR): How high the first relevant doc ranks
+
+7. Approximate Nearest Neighbors (ANN)
+
+The Scaling Problem with KNN:
+- Every query must compare against ALL vectors — O(n) per query. Doesn't scale.
+
+ANN: Trade Accuracy for Speed
+
+Proximity Graph:
+- Pre-computed data structure (built before any search)
+- One node per document, edges connect to nearest neighbors
+
+HNSW (Hierarchical Navigable Small World):
+- Multiple layers of proximity graphs, each with fewer nodes
+- Top layer: Very sparse, few nodes → fast coarse search
+- Lower layers: More nodes → finer search
+- Result: HNSW is fast (logarithmic), KNN is slow (linear)
+
+8. Vector Databases
+
+Databases built on ANN/HNSW algorithms, optimized for semantic search at scale.
+
+Core Operations:
+1. Connect to DB and create a collection
+2. Add objects (documents + vectors) to collection
+3. Search: vector, keyword, hybrid, filtered
+
+9. Chunking Strategies
+
+Why Chunk?
+A knowledge base of 1000 books → each book as one vector = too compressed, loses detail.
+
+Chunk Size Tradeoffs:
+- Too large: Dilutes relevant info, wastes context window
+- Too small: Loses surrounding context, fragments meaning
+
+Basic Strategies:
+- Fixed Size: Split every N characters. Simple. Splits mid-sentence.
+- Overlapping: Fixed size + 10-25% overlap. Preserves boundary context.
+- Recursive Character: Split on newline, paragraph. Respects structure.
+
+Advanced Strategies:
+- Semantic Chunking: Vectorize sentences, group by similarity threshold
+- LLM-Based Chunking: LLM decides where topic boundaries are
+- Context-Aware Chunking: Adds context description to each chunk
+
+10. Query Parsing & Optimization
+
+Query Rewriting: Use an LLM to reformulate the user's raw prompt into a better search query.
+
+Named Entity Recognition (NER):
+- Extract entities (people, places, dates) from query
+- Tool: GLiNER — a NER model for structured extraction
+
+Hypothetical Document Embedding (HyDE):
+1. Generate a hypothetical ideal answer document based on the query
+2. Embed that hypothetical document
+3. Use its vector to search (instead of the raw query vector)
+
+11. Encoding Architectures
+
+Bi-Encoder (Standard):
+- Documents and queries encoded separately
+- Documents encoded once at indexing time
+- Fast at scale
+
+Cross-Encoder:
+- Concatenates query + document → passes through model together
+- More accurate but scales terribly
+- Not practical for large knowledge bases as primary search
+
+ColBERT (Contextualized Late Interaction):
+- Creates one vector per TOKEN (not per document)
+- MaxSim scoring: For each query token, find max similarity against all document tokens, then sum
+- Better quality but dramatically more vectors to store
+
+12. Reranking (Post-Retrieval)
+
+A post-retrieval step that improves quality:
+1. Over-fetch: Retrieve more documents than needed (e.g., top-50)
+2. Rerank: Score/reorder using a more powerful model
+3. Return: Send top-k reranked results to the LLM
+
+Methods:
+- LLM-Based Reranking
+- Cross-Encoder Reranking (use cross-encoder on the smaller set)
+
+13. Choosing & Configuring the LLM
+
+Model Sizes:
+- Small: 1-10B parameters (faster, cheaper)
+- Large: 100-500B parameters (more capable, expensive)
+
+Prompt Engineering for RAG:
+- System Prompt Template: Define behavior, constraints, format
+- In-Context Learning: Provide example conversations
+- Chain-of-Thought: Encourage step-by-step reasoning
+
+Context Window Management:
+Context Budget = System Prompt + Reasoning Tokens + RAG Documents + Response Tokens
+
+14. Handling Hallucinations
+
+Why LLMs Hallucinate:
+LLMs generate the most probable next token — not necessarily the most factual.
+
+Mitigation:
+- Self-Consistency: Generate multiple responses, check for consistency
+- Citation Generation: Force model to cite which document supports each claim
+- ContextCite: Attributes each sentence to specific retrieved documents
+
+15. Evaluating the RAG System
+
+RAGAS Framework:
+- Response Relevancy: Is the response relevant to the query?
+- Faithfulness: Are all claims grounded in retrieved documents?
+
+16. Agentic RAG
+
+Multiple LLMs, each responsible for one step in the pipeline.
+
+Design Patterns:
+- Sequential Workflow: Router → Retriever → Rewriter → LLM → Evaluator
+- Conditional Workflow: Route based on query type
+- Iterative Workflow: Loop until quality threshold met
+- Parallel Workflow: Multiple tasks run simultaneously
+
+17. RAG vs Fine-Tuning
+
+- RAG: External knowledge, instant updates, inference + retrieval cost
+- Fine-Tuning: Baked into weights, requires retraining, training compute cost
+
+18. Production Readiness
+
+Challenges:
+- Scaling: More traffic → higher latency
+- Unpredictable Prompts: Must handle gracefully
+- Messy Real-World Data: Not all data is clean text
+- Security & Privacy: Data leakage, unauthorized access
